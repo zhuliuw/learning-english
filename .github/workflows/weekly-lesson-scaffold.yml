@@ -1,0 +1,83 @@
+name: 周更下一课脚手架
+
+on:
+  schedule:
+    # 每周一 00:00 UTC
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: weekly-lesson-scaffold
+  cancel-in-progress: false
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Scaffold next lesson pair
+        id: scaffold
+        run: |
+          set -uo pipefail
+          set +e
+          python3 scripts/scaffold-next-pair.py | tee /tmp/scaffold.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = "2" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Pair already present; no PR."
+            exit 0
+          fi
+          if [ "$status" != "0" ]; then
+            exit "$status"
+          fi
+          # Detect which pair was scaffolded from the log line.
+          pair=$(sed -n 's/.*Scaffolding pair \([0-9][0-9]\)–\([0-9][0-9]\).*/\1-\2/p' /tmp/scaffold.log | tail -n1)
+          if [ -z "$pair" ]; then
+            pair=$(date -u +%F)
+          fi
+          echo "pair=$pair" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft pull request
+        if: steps.scaffold.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAIR: ${{ steps.scaffold.outputs.pair }}
+        run: |
+          set -euo pipefail
+          branch="chore/weekly-scaffold-${PAIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add listen speak read write en/listen en/speak en/read en/write scripts
+          if git diff --cached --quiet; then
+            echo "No staged changes; exiting."
+            exit 0
+          fi
+          git commit -m "chore: 周更脚手架 第 ${PAIR} 课"
+          git push -u origin "$branch" --force-with-lease
+          # Prefer draft PR. Needs pull-requests: write (documented in README).
+          if gh pr list --head "$branch" --json number --jq 'length' | grep -qx '0'; then
+            gh pr create \
+              --draft \
+              --base "${{ github.event.repository.default_branch }}" \
+              --head "$branch" \
+              --title "周更：下一课脚手架" \
+              --body "$(printf '%s\n' \
+                '每周一自动脚手架（或手动 workflow_dispatch）。' \
+                '' \
+                "- 课号对：\`${PAIR}\`" \
+                '- 由 `scripts/scaffold-next-pair.py` 生成空课目录与清单。' \
+                '- **不要直接合并**：先按现有听/说/读/写版式填完内容、音频与目录，再改为 ready 并合并。' \
+                '- 无需仓库 secrets；使用默认 `GITHUB_TOKEN`。' \
+                '- 若 PR 创建失败，请检查 Actions 写权限（Settings → Actions → General → Workflow permissions）。')"
+          else
+            echo "PR for $branch already exists."
+          fi
