@@ -37,10 +37,22 @@ jobs:
           if [ "$status" != "0" ]; then
             exit "$status"
           fi
-          # Detect which pair was scaffolded from the log line.
-          pair=$(sed -n 's/.*Scaffolding pair \([0-9][0-9]\)–\([0-9][0-9]\).*/\1-\2/p' /tmp/scaffold.log | tail -n1)
+          # Detect which pair was scaffolded (en-dash or ASCII hyphen in the log).
+          pair=$(python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path("/tmp/scaffold.log").read_text(encoding="utf-8")
+          m = re.search(r"pair_id=(\d{2}-\d{2})", text)
+          if not m:
+            m = re.search(r"Scaffolding pair (\d{2})[\u2013\-](\d{2})", text)
+            print(f"{m.group(1)}-{m.group(2)}" if m else "")
+          else:
+            print(m.group(1))
+          PY
+          )
           if [ -z "$pair" ]; then
-            pair=$(date -u +%F)
+            echo "Could not parse scaffolded pair from log:" >&2
+            cat /tmp/scaffold.log >&2
+            exit 1
           fi
           echo "pair=$pair" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -64,7 +76,9 @@ jobs:
           git commit -m "chore: 周更脚手架 第 ${PAIR} 课"
           git push -u origin "$branch" --force-with-lease
           # Prefer draft PR. Needs pull-requests: write (documented in README).
-          if gh pr list --head "$branch" --json number --jq 'length' | grep -qx '0'; then
+          # Owner must set Settings → Actions → General → Workflow permissions to
+          # "Read and write permissions" and allow creating pull requests.
+          if [ "$(gh pr list --head "$branch" --json number --jq 'length')" = "0" ]; then
             gh pr create \
               --draft \
               --base "${{ github.event.repository.default_branch }}" \

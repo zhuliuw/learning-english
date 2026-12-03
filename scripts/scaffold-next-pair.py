@@ -164,6 +164,7 @@ def main() -> int:
         return 1
     a, b = current + 1, current + 2
     print(f"Current max lesson: {current}. Scaffolding pair {a:02d}–{b:02d}.")
+    print(f"pair_id={a:02d}-{b:02d}")
     created = 0
     for num in (a, b):
         for skill in SKILLS:
